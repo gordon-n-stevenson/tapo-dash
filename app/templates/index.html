@@ -172,6 +172,9 @@
   .mover .grip{flex:1;display:flex;align-items:center;justify-content:center;gap:.4rem;color:var(--muted);
                font-size:.8rem;cursor:grab;user-select:none;border:1px dashed var(--line-strong);border-radius:8px}
   .mover button{min-width:2.6rem}
+  .mover .hide{min-width:4.2rem}
+  .mod.is-hidden{opacity:.55}
+  .tag-hidden{color:var(--muted);border:1px solid var(--line-strong);border-radius:4px;padding:0 .3rem;font-size:.72rem}
   .mod.dragging{opacity:.4}
   .mod.drop-target{outline:2px solid var(--signal);outline-offset:2px}
 
@@ -259,8 +262,9 @@
     </label>
   </div>
   <div class="edit-hint" id="edit-hint" hidden>
-    Rename plugs and sockets (leave a name blank to use the plug's own), and drag cards
-    or use the arrows to reorder. Changes save as you go.
+    Names are written to the plug, so the Tapo app shows them too; a plug that is offline
+    or on another account keeps the name here only. Drag cards or use the arrows to reorder.
+    Hidden plugs are not polled and only show here. Changes save as you go.
   </div>
 
   <div id="err" role="alert"></div>
@@ -359,7 +363,7 @@ function card(d) {
   const allOn = kids.length ? kids.every(c => c.is_on) : on;
   // In edit mode names become inputs and the switches give way to move keys.
   const nameField = (n, mac, child) =>
-    `<input class="rename" value="${esc(n.custom_name || '')}" placeholder="${esc(n.default_name)}"
+    `<input class="rename" value="${esc(n.name)}" placeholder="${esc(n.default_name)}"
        data-rename="${mac}"${child ? ` data-child="${esc(child)}"` : ''} maxlength="64" aria-label="Name">`;
   const sockets = kids.length ? `
     <div class="sockets">${kids.map(c => `
@@ -373,20 +377,21 @@ function card(d) {
   const controls = editing ? `
     <div class="mover">
       <button data-move="-1" aria-label="Move earlier">←</button>
-      <span class="grip" title="Drag to move">⠿ Drag to move</span>
+      <span class="grip" title="Drag to move">⠿ Drag</span>
       <button data-move="1" aria-label="Move later">→</button>
+      <button class="hide" data-hide="${d.hidden ? 0 : 1}">${d.hidden ? 'Unhide' : 'Hide'}</button>
     </div>`
     : ALLOW_CONTROL ? rocker(allOn, !on && d.online, `data-mac="${mac}"`, off, { all: kids.length > 0 })
     : '';
   const state = kids.length
     ? `${kids.filter(c => c.is_on).length}/${kids.length} on`
     : (on ? 'On' : 'Off');
-  return `<article class="mod${off ? ' offline' : ''}${d.has_energy ? ' wide' : ''}" data-key="${mac}">
+  return `<article class="mod${off ? ' offline' : ''}${d.has_energy ? ' wide' : ''}${d.hidden ? ' is-hidden' : ''}" data-key="${mac}">
     <div class="head">
       <span class="${lampCls}"></span>
       <div class="id">
         ${editing ? nameField(d, mac, null) : `<div class="name">${esc(d.name)}</div>`}
-        <div class="meta"><span class="st${off ? ' err' : (on || kids.some(c => c.is_on) ? ' on' : '')}">${off ? 'Offline' : state}</span><span>${esc(d.host)}</span>${signal(d.rssi)}</div>
+        <div class="meta"><span class="st${off ? ' err' : (on || kids.some(c => c.is_on) ? ' on' : '')}">${off ? 'Offline' : state}</span><span>${esc(d.host)}</span>${signal(d.rssi)}${d.hidden ? '<span class="tag-hidden">Hidden</span>' : ''}</div>
       </div>
       <span class="model">${esc(d.model || '?')}</span>
     </div>
@@ -435,10 +440,11 @@ async function refresh() {
     updateTargets(ds);
     await loadSchedules();
 
-    const online = ds.filter(d => d.online).length;
+    const visible = ds.filter(d => !d.hidden);
+    const online = visible.filter(d => d.online).length;
     document.getElementById('totals').innerHTML =
       `<div><b>${fmt(j.total_power_w, 1)}<small>W</small></b><span>total load</span></div>` +
-      `<div><b>${online}<small>/${ds.length}</small></b><span>online</span></div>`;
+      `<div><b>${online}<small>/${visible.length}</small></b><span>online</span></div>`;
     document.getElementById('sub').textContent =
       `Polled ${ago(j.last_poll)}, last network scan ${ago(j.last_discovery)}` +
       (ALLOW_CONTROL ? '' : '. View only');
@@ -478,16 +484,21 @@ const hideBox = document.getElementById('hide-offline');
 const hiddenNote = document.getElementById('hidden-note');
 try { hideBox.checked = localStorage.getItem(HIDE_KEY) === '1'; } catch (e) { /* default: show all */ }
 
+const plugs = n => `${n} plug${n === 1 ? '' : 's'}`;
+
 function renderGrid() {
   // Edit mode always shows every card so moves map onto the saved order.
+  const base = editing ? lastDevices : lastDevices.filter(d => !d.hidden);
   const hide = hideBox.checked && !editing;
-  const shown = hide ? lastDevices.filter(d => d.online) : lastDevices;
+  const shown = hide ? base.filter(d => d.online) : base;
   grid.innerHTML = shown.map(card).join('');
-  const n = lastDevices.length - shown.length;
-  hiddenNote.hidden = n === 0;
-  hiddenNote.innerHTML = n
-    ? `${n} offline plug${n === 1 ? '' : 's'} hidden<button type="button" id="show-offline">Show</button>`
-    : '';
+  const nOff = base.length - shown.length;
+  const nHidden = lastDevices.length - base.length;
+  const notes = [];
+  if (nOff) notes.push(`${nOff} offline ${nOff === 1 ? 'plug' : 'plugs'} hidden<button type="button" id="show-offline">Show</button>`);
+  if (nHidden) notes.push(`${plugs(nHidden)} hidden${ALLOW_CONTROL ? '<button type="button" id="show-hidden">Edit layout to unhide</button>' : ''}`);
+  hiddenNote.hidden = !notes.length;
+  hiddenNote.innerHTML = notes.join(' · ');
 }
 
 hideBox.onchange = () => {
@@ -495,6 +506,7 @@ hideBox.onchange = () => {
   renderGrid();
 };
 hiddenNote.addEventListener('click', ev => {
+  if (ev.target.closest('#show-hidden') && !editing) return editBtn.onclick();
   if (!ev.target.closest('#show-offline')) return;
   hideBox.checked = false;
   hideBox.onchange();
@@ -532,11 +544,13 @@ grid.addEventListener('change', async ev => {
     const j = await r.json().catch(() => ({}));
     return showError(`Renaming failed: ${typeof j.detail === 'string' ? j.detail : r.status}`);
   }
-  const { name } = await r.json();
-  inp.value = name || '';
+  const j = await r.json();
+  inp.value = j.name;
+  inp.placeholder = j.default_name;
   const d = lastDevices.find(x => x.mac === inp.dataset.rename);
   const n = inp.dataset.child ? (d?.children || []).find(c => c.id === inp.dataset.child) : d;
-  if (n) { n.custom_name = name; n.name = name || n.default_name; }
+  if (n) Object.assign(n, { name: j.name, custom_name: j.custom_name, default_name: j.default_name });
+  if (j.note) showError(j.note);
   inp.classList.add('saved');
   setTimeout(() => inp.classList.remove('saved'), 1200);
 });
@@ -555,6 +569,27 @@ async function moveCard(mac, to, focusDir) {
   });
   if (!r.ok) showError(`Saving the order failed: ${r.status}`);
 }
+
+grid.addEventListener('click', async ev => {
+  const btn = ev.target.closest('button[data-hide]');
+  if (!btn) return;
+  const mac = btn.closest('[data-key]').dataset.key;
+  const hidden = btn.dataset.hide === '1';
+  btn.disabled = true;
+  const r = await fetch(`/api/devices/${mac}/hidden`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hidden }),
+  });
+  if (!r.ok) {
+    btn.disabled = false;
+    const j = await r.json().catch(() => ({}));
+    return showError(`${hidden ? 'Hiding' : 'Unhiding'} failed: ${typeof j.detail === 'string' ? j.detail : r.status}`);
+  }
+  const d = lastDevices.find(x => x.mac === mac);
+  if (d) d.hidden = hidden;
+  renderGrid();
+});
 
 grid.addEventListener('click', ev => {
   const btn = ev.target.closest('button[data-move]');

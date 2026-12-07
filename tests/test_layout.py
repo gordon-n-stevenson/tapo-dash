@@ -44,3 +44,23 @@ def test_sort_key_puts_placed_cards_first():
     cards = [("A", "zeta"), ("C", "beta"), ("B", "omega"), ("D", "Alpha")]
     ordered = sorted(cards, key=lambda c: layout.sort_key(pos, c[0], c[1]))
     assert [k for k, _ in ordered] == ["B", "A", "D", "C"]
+
+
+def test_hide_and_unhide_keeps_name(db):
+    layout.set_name(db, "AA", "Lamp")
+    layout.set_hidden(db, "AA", True)
+    layout.set_hidden(db, "BB", True)
+    assert layout.hidden(db) == {"AA", "BB"}
+    layout.set_hidden(db, "AA", False)
+    assert layout.hidden(db) == {"BB"}
+    assert layout.names(db) == {"AA": "Lamp"}
+
+
+def test_init_adds_hidden_column_to_old_table():
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE layout (key TEXT PRIMARY KEY, name TEXT, position INTEGER)")
+    conn.execute("INSERT INTO layout (key, name) VALUES ('AA', 'Lamp')")
+    layout.init(conn)
+    layout.init(conn)
+    assert layout.hidden(conn) == set()
+    assert layout.names(conn) == {"AA": "Lamp"}
