@@ -102,6 +102,7 @@ class Registry:
         self.devices: dict[str, Device] = {}
         self.state: dict[str, dict[str, Any]] = {}
         self.last_seen: dict[str, float] = {}
+        self.hidden: set[str] = set()  # not polled; set from edit mode
         self.last_discovery: float = 0.0
         self.last_poll: float = 0.0
         self.last_error: str | None = None
@@ -155,14 +156,19 @@ class Registry:
             seen.add(mac)
             self.last_seen[mac] = self.last_discovery
             existing = self.devices.get(mac)
-            if existing is not None and existing.host == host:
+            failing = not self.state.get(mac, {}).get("online", True)
+            if existing is not None and existing.host == host and not failing:
                 # Same device at the same address; keep the warm connection.
                 continue
             if existing is not None:
-                # Address changed under us - drop the stale connection.
+                # Moved, or its connection keeps failing: start a fresh one.
                 with contextlib.suppress(Exception):
                     await existing.disconnect()
-                log.info("device %s moved %s -> %s", mac, existing.host, host)
+                if existing.host != host:
+                    log.info("device %s moved %s -> %s", mac, existing.host, host)
+                else:
+                    log.info("reconnecting %s (%s) after failed polls", mac, host)
+                self.state.get(mac, {}).pop("auth_failed", None)
             self.devices[mac] = dev
 
         # Devices that stopped answering discovery stay in the registry so the
@@ -221,7 +227,7 @@ class Registry:
     async def poll_once(self) -> None:
         if not self.devices:
             return
-        macs = list(self.devices)
+        macs = [m for m in self.devices if m not in self.hidden]
         results = await asyncio.gather(
             *(self.devices[m].update() for m in macs), return_exceptions=True
         )
@@ -367,6 +373,7 @@ DB = init_db()
 if DB is not None:
     schedules.init(DB)
     layout.init(DB)
+    registry.hidden = layout.hidden(DB)
 _last_history_write = 0.0
 
 
@@ -381,7 +388,7 @@ def record_history() -> None:
     rows = [
         (now, mac, s.get("power_w"), 1 if s.get("is_on") else 0)
         for mac, s in registry.state.items()
-        if s.get("online")
+        if s.get("online") and mac not in registry.hidden
     ]
     if not rows:
         return
@@ -459,6 +466,7 @@ def _fallback_name(d: dict[str, Any]) -> str:
 def _with_names(state: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
     """Copy of a snapshot with display names: custom, else device, else generic."""
     d = dict(state)
+    d["hidden"] = d["mac"] in registry.hidden
     d["default_name"] = d.get("alias") or _fallback_name(d)
     d["custom_name"] = names.get(d["mac"])
     d["name"] = d["custom_name"] or d["default_name"]
@@ -480,7 +488,9 @@ async def list_devices():
         (_with_names(s, names) for s in registry.state.values()),
         key=lambda d: layout.sort_key(order, d["mac"], d["name"]),
     )
-    total = sum(d["power_w"] for d in devices if d.get("power_w") is not None)
+    total = sum(
+        d["power_w"] for d in devices if d.get("power_w") is not None and not d["hidden"]
+    )
     return {
         "devices": devices,
         "total_power_w": round(total, 2),
@@ -666,6 +676,10 @@ class NameIn(BaseModel):
     child_id: str | None = None
 
 
+class HiddenIn(BaseModel):
+    hidden: bool
+
+
 class OrderIn(BaseModel):
     order: list[str]  # device MACs, first card first
 
@@ -687,7 +701,57 @@ async def rename(mac: str, body: NameIn):
         raise HTTPException(status_code=404, detail=f"unknown device {mac}")
     if body.child_id and body.child_id not in {c["id"] for c in state.get("children", [])}:
         raise HTTPException(status_code=404, detail=f"unknown socket {body.child_id}")
-    return {"name": layout.set_name(db, layout.key(key, body.child_id), body.name)}
+    k = layout.key(key, body.child_id)
+    name = layout.clean_name(body.name)
+    note = None
+    if name and state.get("online"):
+        try:
+            await set_device_name(key, body.child_id, name)
+        except Exception as exc:  # noqa: BLE001 - fall back to a dashboard name
+            log.warning("could not rename %s on the plug: %s", k, exc)
+            note = f"Saved on the dashboard only; the plug refused it: {_short_error(exc)}"
+        else:
+            name = None  # the plug carries it now
+    elif name:
+        note = "Saved on the dashboard only; the plug is offline."
+    layout.set_name(db, k, name)
+    shown = _with_names(registry.state[key], layout.names(db))
+    if body.child_id:
+        shown = next(c for c in shown["children"] if c["id"] == body.child_id)
+    return {
+        "name": shown["name"],
+        "custom_name": shown["custom_name"],
+        "default_name": shown["default_name"],
+        "on_device": note is None and shown["custom_name"] is None,
+        "note": note,
+    }
+
+
+async def set_device_name(mac: str, child_id: str | None, name: str) -> None:
+    """Write a name to the plug, strip or strip socket itself, as the Tapo app does."""
+    dev = registry.by_mac(mac)
+    target = dev
+    if child_id is not None:
+        target = next((c for c in dev.children if c.device_id == child_id), None)
+        if target is None:
+            raise UnknownDevice(f"unknown socket {child_id}")
+    async with registry.lock:
+        await target.set_alias(name)
+        await dev.update()
+        registry.state[mac] = registry._snapshot(mac, dev, time.time())
+
+
+@app.put("/api/devices/{mac}/hidden")
+async def set_hidden(mac: str, body: HiddenIn):
+    db = _layout_db()
+    key = norm_mac(mac)
+    if body.hidden and key not in registry.state:
+        raise HTTPException(status_code=404, detail=f"unknown device {mac}")
+    layout.set_hidden(db, key, body.hidden)
+    registry.hidden = layout.hidden(db)
+    if not body.hidden:
+        await registry.poll_once()
+    return {"hidden": body.hidden}
 
 
 @app.put("/api/layout")

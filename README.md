@@ -35,8 +35,14 @@ Tapo plugs supported by python-kasa should work.
   off at a time of day on chosen weekdays. Rules run inside the dashboard, so
   they fire whether or not anyone has the page open.
 - **Edit layout**: rename plugs and sockets and drag cards into your own order.
-  Names set here override the plug's own, which helps for a P300 (the Tapo app
-  only names its sockets) and for plugs paired to another account.
+  Names are written to the plug itself, so the Tapo app shows them too. A plug
+  that is offline or paired to another account keeps the name on the dashboard
+  only.
+- **Hide** plugs you don't care about (another team's, or one you can't log in
+  to): they stop being polled, drop out of the error banner, and only show in
+  edit mode, where **Unhide** brings them back.
+- Reconnects by itself to a plug whose connection has gone bad (for example a
+  strip that was still being set up when it was first found).
 - **Hide offline** toggle to declutter the grid; remembered per browser, with
   a note saying how many plugs are hidden.
 - Optional view-only mode (`ALLOW_CONTROL=false`).
@@ -105,7 +111,8 @@ rejected, set `TAPO_LOCAL_USERNAME` / `TAPO_LOCAL_PASSWORD`.
 - `POST /api/schedules` — `{"mac", "child_id"?, "action": "on|off", "at": "HH:MM", "days": "01234"}` (Monday=0; omit `child_id` for a plug or a whole strip)
 - `PATCH /api/schedules/{id}` — `{"enabled": false}` to pause, `true` to resume
 - `DELETE /api/schedules/{id}`
-- `PUT /api/devices/{mac}/name`: `{"name", "child_id"?}` sets a dashboard name; blank or `null` reverts to the plug's own
+- `PUT /api/devices/{mac}/name`: `{"name", "child_id"?}` renames the plug or socket itself, or keeps a dashboard-only name if the plug is offline or refuses (`on_device` and `note` in the reply say which); blank or `null` drops a dashboard-only name
+- `PUT /api/devices/{mac}/hidden`: `{"hidden": true|false}` hides a plug (not polled, left out of the page) or brings it back
 - `PUT /api/layout`: `{"order": [mac, ...]}` sets the card order; `[]` resets it to alphabetical
 
 `{mac}` is the plug's MAC without separators, as returned by `/api/devices`.
@@ -127,11 +134,16 @@ running; schedules set in the Tapo app keep working independently.
 
 ## Edit layout
 
-Press **Edit layout** to rename plugs, strips and sockets, and to reorder the
-cards by dragging the handle or with the arrow keys. The on/off switches are
-hidden while editing, and changes save as you go. Names and order are stored in
-the dashboard's SQLite file, keyed by MAC, so they survive IP changes and apply
-to everyone viewing the dashboard.
+Press **Edit layout** to rename plugs, strips and sockets, to reorder the
+cards by dragging the handle or with the arrow keys, and to hide plugs. The
+on/off switches are hidden while editing, and changes save as you go.
+
+A new name is sent to the plug, as the Tapo app would do it. If the plug is
+offline or refuses (paired to another account), the name is kept on the
+dashboard instead and the page says so; clear the field to drop it.
+Dashboard-only names, the order and hidden plugs are stored in the dashboard's
+SQLite file, keyed by MAC, so they survive IP changes and apply to everyone
+viewing the dashboard.
 
 ## Security
 

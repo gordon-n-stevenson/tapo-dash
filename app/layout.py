@@ -1,4 +1,4 @@
-"""Dashboard-side names and card order, set from the page's edit mode.
+"""Dashboard-side names, card order and hidden plugs, set from the page's edit mode.
 
 The Tapo app cannot name some things (a P300 strip as a whole, plugs paired to
 another account), so names set here override whatever the device reports.
@@ -20,6 +20,9 @@ def init(conn: sqlite3.Connection) -> None:
                position INTEGER
            )"""
     )
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(layout)")}
+    if "hidden" not in cols:
+        conn.execute("ALTER TABLE layout ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
     conn.commit()
 
 
@@ -37,9 +40,28 @@ def positions(conn: sqlite3.Connection) -> dict[str, int]:
     return dict(cur.fetchall())
 
 
+def hidden(conn: sqlite3.Connection) -> set[str]:
+    cur = conn.execute("SELECT key FROM layout WHERE hidden")
+    return {k for (k,) in cur.fetchall()}
+
+
+def set_hidden(conn: sqlite3.Connection, k: str, hide: bool) -> None:
+    conn.execute(
+        "INSERT INTO layout (key, hidden) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET hidden = excluded.hidden",
+        (k, int(hide)),
+    )
+    conn.commit()
+
+
+def clean_name(name: str | None) -> str | None:
+    """Collapse whitespace and cap the length; None if nothing is left."""
+    return " ".join((name or "").split())[:MAX_NAME] or None
+
+
 def set_name(conn: sqlite3.Connection, k: str, name: str | None) -> str | None:
     """Store a custom name; blank or None clears it. Returns what was stored."""
-    name = " ".join((name or "").split())[:MAX_NAME] or None
+    name = clean_name(name)
     conn.execute(
         "INSERT INTO layout (key, name) VALUES (?, ?)"
         " ON CONFLICT(key) DO UPDATE SET name = excluded.name",
